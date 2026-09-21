@@ -1,4 +1,11 @@
-steam_reviews.csv
-steam_reviews.csv.zip 
-target/
+steam_reviews.csv steam_reviews.csv.zip target/ output/
+processed-1m.txt
+processed-5m.txt
+processed-full.txt
+
 output/
+output-5m/
+output-full/
+
+classes/
+*.jar
