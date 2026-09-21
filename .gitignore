@@ -2,3 +2,13 @@ steam_reviews.csv
 steam_reviews.csv.zip 
 target/
 output/
+cat >> .gitignore << 'EOF'
+# Compilados de Java
+classes/
+*.class
+*.jar
+
+# Datasets (muy pesados para git)
+*.txt
+datasets/
+EOF
