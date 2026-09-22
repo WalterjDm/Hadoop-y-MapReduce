@@ -1,3 +1,5 @@
+package com.concu.proyecto;
+
 import java.io.IOException;
 
 import org.apache.hadoop.conf.Configuration;
@@ -145,7 +147,15 @@ public class WordCount {
             String output,
             String mode) throws Exception {
 
-        Configuration conf = new Configuration();
+        return run(new Configuration(), input, output, mode);
+    }
+
+    public static int run(Configuration configuration, String input, String output,
+            String mode) throws Exception {
+        if (!"word".equals(mode) && !"pair".equals(mode)) {
+            throw new IllegalArgumentException("Modo WordCount inválido: " + mode);
+        }
+        Configuration conf = new Configuration(configuration);
 
         conf.set("wordcount.mode", mode);
 
