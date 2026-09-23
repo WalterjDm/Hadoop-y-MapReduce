@@ -1,3 +1,5 @@
+package com.concu.proyecto;
+
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.FileSystem;
@@ -15,6 +17,7 @@ import org.apache.hadoop.mapreduce.lib.output.FileOutputFormat;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -144,7 +147,7 @@ public class FrequencyAnalyzer {
 
         /**
          * Carga el resultado de la Pasada 1 (L1) en memoria una sola vez
-         * por tarea Map, usando DistributedCache. Esto evita tener que
+         * por tarea Map. Esto evita tener que
          * volver a contar TODO el vocabulario en la pasada 2 — solo
          * generamos pares entre elementos que ya sabemos que son frecuentes.
          */
@@ -154,13 +157,14 @@ public class FrequencyAnalyzer {
             Configuration conf = context.getConfiguration();
             String l1Path = conf.get("l1.output.path");
 
-            FileSystem fs = FileSystem.get(conf);
             Path path = new Path(l1Path);
+            FileSystem fs = path.getFileSystem(conf);
 
             for (org.apache.hadoop.fs.FileStatus status : fs.listStatus(path)) {
                 if (status.getPath().getName().startsWith("part-")) {
                     try (FSDataInputStream in = fs.open(status.getPath());
-                         BufferedReader reader = new BufferedReader(new InputStreamReader(in))) {
+                         BufferedReader reader = new BufferedReader(
+                                 new InputStreamReader(in, StandardCharsets.UTF_8))) {
                         String line;
                         while ((line = reader.readLine()) != null) {
                             String[] parts = line.split("\t");
@@ -260,7 +264,12 @@ public class FrequencyAnalyzer {
     public static boolean run(String inputPath, String l1OutPath, String l2OutPath)
             throws Exception {
 
-        Configuration conf1 = new Configuration();
+        return run(new Configuration(), inputPath, l1OutPath, l2OutPath);
+    }
+
+    public static boolean run(Configuration configuration, String inputPath,
+            String l1OutPath, String l2OutPath) throws Exception {
+        Configuration conf1 = new Configuration(configuration);
 
         // ---- PASADA 1 ----
         Job job1 = Job.getInstance(conf1, "FrequencyAnalyzer - Pasada 1 (L1)");
@@ -268,6 +277,7 @@ public class FrequencyAnalyzer {
         job1.setMapperClass(Pass1Mapper.class);
         job1.setCombinerClass(SumCombiner.class);
         job1.setReducerClass(Pass1Reducer.class);
+        job1.setNumReduceTasks(1);
         job1.setOutputKeyClass(Text.class);
         job1.setOutputValueClass(IntWritable.class);
         FileInputFormat.addInputPath(job1, new Path(inputPath));
@@ -280,7 +290,7 @@ public class FrequencyAnalyzer {
         }
 
         // ---- PASADA 2 ----
-        Configuration conf2 = new Configuration();
+        Configuration conf2 = new Configuration(configuration);
         conf2.set("l1.output.path", l1OutPath);
 
         Job job2 = Job.getInstance(conf2, "FrequencyAnalyzer - Pasada 2 (L2)");
@@ -307,11 +317,12 @@ public class FrequencyAnalyzer {
     /**
      * Permite correr FrequencyAnalyzer de forma independiente para pruebas,
      * sin pasar por la clase Main del grupo.
-     * Uso: hadoop jar proyecto.jar FrequencyAnalyzer <input> <l1_out> <l2_out>
+     * Uso: hadoop jar proyecto.jar com.concu.proyecto.FrequencyAnalyzer <input> <l1_out> <l2_out>
      */
     public static void main(String[] args) throws Exception {
         if (args.length != 3) {
-            System.err.println("Uso: FrequencyAnalyzer <input> <l1_output> <l2_output>");
+            System.err.println("Uso: com.concu.proyecto.FrequencyAnalyzer "
+                    + "<texto-procesado> <l1_output> <l2_output>");
             System.exit(1);
         }
         boolean success = run(args[0], args[1], args[2]);

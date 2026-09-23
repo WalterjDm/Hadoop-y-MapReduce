@@ -1,0 +1,25 @@
+[palabras]
+not
+can
+will
+get
+just
+really
+one
+ever
+even
+much
+no
+still
+make
+now
+also
+
+[pares-wordcount]
+can not
+game not
+game can
+will not
+game will
+game just
+not even
