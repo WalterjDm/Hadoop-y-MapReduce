@@ -31,9 +31,14 @@ import java.util.List;
 import java.util.PriorityQueue;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.HashSet;
+import java.util.Locale;
+import java.text.Normalizer;
 
 public final class Main extends Configured implements Tool {
     private Set<String> individualStopwords = Collections.emptySet();
+
+    private Set<String> excludedWordCountPairs = Collections.emptySet();
 
     private void loadIndividualStopwords() throws IOException {
         String location = getConf().getTrimmed("analysis.individual.stopwords");
@@ -45,7 +50,42 @@ public final class Main extends Configured implements Tool {
                 path.getFileSystem(getConf()).open(path), StandardCharsets.UTF_8.newDecoder()
                         .onMalformedInput(CodingErrorAction.REPORT)
                         .onUnmappableCharacter(CodingErrorAction.REPORT)))) {
-            individualStopwords = ReviewTextProcessor.loadStopwords(reader);
+            Set<String> words = new HashSet<>();
+            Set<String> pairs = new HashSet<>();
+            String section = "palabras";
+            String line;
+            int number = 0;
+            while ((line = reader.readLine()) != null) {
+                number++;
+                if (number == 1 && line.startsWith("\uFEFF")) {
+                    line = line.substring(1);
+                }
+                line = Normalizer.normalize(line, Normalizer.Form.NFKC)
+                        .strip().toLowerCase(Locale.ROOT);
+                if (line.isEmpty()) {
+                    continue;
+                }
+                if (line.equals("[palabras]") || line.equals("[pares-wordcount]")) {
+                    section = line.substring(1, line.length() - 1);
+                    continue;
+                }
+                if (section.equals("palabras")) {
+                    words.addAll(ReviewTextProcessor.loadStopwords(new java.io.StringReader(line)));
+                } else {
+                    String[] tokens = line.split("\\s+");
+                    if (tokens.length != 2 || !tokens[0].matches("\\p{L}[\\p{L}\\p{M}]*")
+                            || !tokens[1].matches("\\p{L}[\\p{L}\\p{M}]*")) {
+                        throw new IOException("Par inválido en línea " + number
+                                + ": se esperan dos palabras separadas por espacios");
+                    }
+                    pairs.add(tokens[0] + " " + tokens[1]);
+                }
+            }
+            if (words.isEmpty()) {
+                throw new IOException("La sección de palabras está vacía");
+            }
+            individualStopwords = Set.copyOf(words);
+            excludedWordCountPairs = Set.copyOf(pairs);
         }
     }
 
@@ -59,20 +99,23 @@ public final class Main extends Configured implements Tool {
             usage();
             return 0;
         }
-        if (args.length == 3 && ("top".equals(args[0]) || "top-individual".equals(args[0]))) {
+        if (args.length == 3 && ("top".equals(args[0]) || "top-individual".equals(args[0])
+                || "top-pairs".equals(args[0]))) {
             boolean individual = "top-individual".equals(args[0]);
-            if (individual) {
+            boolean pairs = "top-pairs".equals(args[0]);
+            if (individual || pairs) {
                 loadIndividualStopwords();
             }
-            writeRankings(new Path(args[1]), new Path(args[2]), individual);
+            writeRankings(new Path(args[1]), new Path(args[2]), individual, pairs);
             return 0;
         }
         boolean pipeline = args.length == 4
                 && ("pipeline".equals(args[0]) || "pipeline-wordcount".equals(args[0]));
         boolean analyze = args.length == 3
                 && ("analyze".equals(args[0]) || "wordcount".equals(args[0]));
+        // Compatibilidad con Main <texto-procesado> <salida-base>.
         boolean legacy = args.length == 2 && !Arrays.asList(
-                "pipeline", "pipeline-wordcount", "analyze", "wordcount", "top", "top-individual").contains(args[0]);
+                "pipeline", "pipeline-wordcount", "analyze", "wordcount", "top", "top-individual", "top-pairs").contains(args[0]);
         if (!pipeline && !analyze && !legacy) {
             usage();
             return 2;
@@ -93,6 +136,7 @@ public final class Main extends Configured implements Tool {
         Properties manifest = new Properties();
         manifest.setProperty("individual.stopwords.source", getConf().getTrimmed("analysis.individual.stopwords"));
         manifest.setProperty("individual.stopwords", String.join(",", new TreeSet<>(individualStopwords)));
+        manifest.setProperty("wordcount.excluded.pairs", String.join(";", new TreeSet<>(excludedWordCountPairs)));
         manifest.setProperty("mode", legacy ? "analyze" : args[0]);
         manifest.setProperty("input", input.toString());
         manifest.setProperty("started.utc", java.time.Instant.now().toString());
@@ -143,21 +187,23 @@ public final class Main extends Configured implements Tool {
         if (WordCount.run(getConf(), input.toString(), words, "word") != 0) {
             return 1;
         }
-        writeRankings(new Path(words), new Path(base, "rankings/words"), true);
+        writeRankings(new Path(words), new Path(base, "rankings/words"), true, false);
         if (WordCount.run(getConf(), input.toString(), pairs, "pair") != 0) {
             return 1;
         }
-        writeRankings(new Path(pairs), new Path(base, "rankings/pairs"), false);
+        writeRankings(new Path(pairs), new Path(base, "rankings/pairs"), false, true);
         if (withFrequency) {
             Path l1 = new Path(base, "l1");
             Path l2 = new Path(base, "l2");
             if (!FrequencyAnalyzer.run(getConf(), input.toString(), l1.toString(), l2.toString())) {
                 return 1;
             }
-            writeRankings(l1, new Path(base, "rankings/l1"), true);
-            writeRankings(l2, new Path(base, "rankings/l2"), false);
+            writeRankings(l1, new Path(base, "rankings/l1"), true, false);
+            writeRankings(l2, new Path(base, "rankings/l2"), false, false);
         }
         try (OutputStream marker = fs.create(new Path(base, "_SUCCESS"), false)) {
+            // Solo marca éxito cuando finalizaron todos los jobs solicitados y sus
+            // rankings.
         }
         System.out.println("Ejecucion completada: " + base);
         return 0;
@@ -172,13 +218,18 @@ public final class Main extends Configured implements Tool {
                 + "  wordcount <texto-procesado> <salida-nueva>\n"
                 + "  top <salida-de-un-job> <directorio-ranking-nuevo>\n"
                 + "  top-individual <salida-words-o-l1> <directorio-ranking-nuevo>\n"
+                + "  top-pairs <salida-pairs-de-WordCount> <directorio-ranking-nuevo>\n"
                 + "Excepto top, indique -Danalysis.individual.stopwords=<archivo UTF-8> antes del modo.\n"
-                + "La segunda lista solo filtra rankings individuales; top no aplica filtros.\n"
+                + "La lista admite [palabras] y [pares-wordcount]; top no aplica filtros.\n"
                 + "pipeline/analyze incluyen FrequencyAnalyzer; los otros modos de análisis solo WordCount.\n"
                 + "Todos los análisis generan Top 10 y Top 20 globales.");
     }
 
-    private void writeRankings(Path source, Path destination, boolean individual) throws IOException {
+    /**
+     * Una entrada por clave: las salidas deben pertenecer a un solo job con
+     * reducers.
+     */
+    private void writeRankings(Path source, Path destination, boolean individual, boolean pairs) throws IOException {
         FileSystem sourceFs = source.getFileSystem(getConf());
         FileSystem destFs = destination.getFileSystem(getConf());
         source = sourceFs.makeQualified(source);
@@ -195,6 +246,7 @@ public final class Main extends Configured implements Tool {
         }
         Comparator<RankEntry> bestFirst = Comparator.comparingLong((RankEntry e) -> e.count)
                 .reversed().thenComparing(e -> e.key);
+        // La raíz es el peor de los 20 conservados. Memoria acotada a 20 entradas.
         PriorityQueue<RankEntry> top = new PriorityQueue<>(20, bestFirst.reversed());
         long total = 0;
         long excluded = 0;
@@ -223,7 +275,8 @@ public final class Main extends Configured implements Tool {
                     }
                     total++;
                     String key = line.substring(0, separator);
-                    if (individual && individualStopwords.contains(key)) {
+                    if ((individual && individualStopwords.contains(key))
+                            || (pairs && excludedWordCountPairs.contains(key))) {
                         excluded++;
                         continue;
                     }
@@ -245,7 +298,7 @@ public final class Main extends Configured implements Tool {
             throw new IOException("No se pudo crear: " + staging);
         }
         try {
-            for (int limit : new int[] {10, 20}) {
+            for (int limit : new int[] { 10, 20 }) {
                 try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(
                         destFs.create(new Path(staging, "top" + limit + ".tsv"), false),
                         StandardCharsets.UTF_8))) {
@@ -261,16 +314,24 @@ public final class Main extends Configured implements Tool {
             summary.setProperty("total.keys", Long.toString(total));
             summary.setProperty("excluded.keys", Long.toString(excluded));
             summary.setProperty("eligible.keys", Long.toString(total - excluded));
+            summary.setProperty("wordcount.pairs.filter", Boolean.toString(pairs));
+            if (pairs) {
+                summary.setProperty("wordcount.pairs.source", getConf().getTrimmed("analysis.individual.stopwords"));
+                summary.setProperty("wordcount.excluded.pairs", String.join(";", new TreeSet<>(excludedWordCountPairs)));
+            }
             summary.setProperty("individual.filter", Boolean.toString(individual));
             if (individual) {
                 summary.setProperty("individual.stopwords.source",
                         getConf().getTrimmed("analysis.individual.stopwords"));
+                // Lista efectiva de esta ejecución, incluso si luego se edita el archivo
+                // externo.
                 summary.setProperty("individual.stopwords",
                         String.join(",", new TreeSet<>(individualStopwords)));
             }
             summary.setProperty("ordering", "count descending; key ascending for ties");
             storeProperties(destFs, new Path(staging, "summary.properties"), summary);
             try (OutputStream marker = destFs.create(new Path(staging, "_SUCCESS"), false)) {
+                // Marcador de publicación del ranking completo.
             }
             FileContext.getFileContext(destFs.getUri(), getConf())
                     .rename(staging, destination, Options.Rename.NONE);
@@ -298,6 +359,7 @@ public final class Main extends Configured implements Tool {
     private static final class RankEntry {
         private final String key;
         private final long count;
+
         private RankEntry(String key, long count) {
             this.key = key;
             this.count = count;

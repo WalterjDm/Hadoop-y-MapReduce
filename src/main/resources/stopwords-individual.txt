@@ -1,3 +1,4 @@
+[palabras]
 not
 can
 will
@@ -11,3 +12,14 @@ much
 no
 still
 make
+now
+also
+
+[pares-wordcount]
+can not
+game not
+game can
+will not
+game will
+game just
+not even
